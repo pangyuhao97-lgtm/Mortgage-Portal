@@ -1,4 +1,4 @@
-import crypto from "crypto";
+// Uses OAuth2 refresh token — files are owned by YOU, not a service account
 
 const CORS = {
   "Access-Control-Allow-Origin":  "*",
@@ -6,32 +6,15 @@ const CORS = {
   "Content-Type":                 "application/json",
 };
 
-function makeJWT(email, privateKey) {
-  const now = Math.floor(Date.now() / 1000);
-  const header  = Buffer.from(JSON.stringify({ alg:"RS256", typ:"JWT" })).toString("base64url");
-  const payload = Buffer.from(JSON.stringify({
-    iss:   email,
-    scope: "https://www.googleapis.com/auth/drive",
-    aud:   "https://oauth2.googleapis.com/token",
-    exp:   now + 3600,
-    iat:   now,
-  })).toString("base64url");
-  const signer = crypto.createSign("RSA-SHA256");
-  signer.update(`${header}.${payload}`);
-  const sig = signer.sign(privateKey, "base64url");
-  return `${header}.${payload}.${sig}`;
-}
-
 async function getToken() {
-  const email      = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
-  const privateKey = (process.env.GOOGLE_PRIVATE_KEY || "").replace(/\\n/g, "\n");
-  const jwt = makeJWT(email, privateKey);
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method:  "POST",
     headers: { "Content-Type":"application/x-www-form-urlencoded" },
-    body:    new URLSearchParams({
-      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
-      assertion:  jwt,
+    body: new URLSearchParams({
+      client_id:     process.env.GOOGLE_CLIENT_ID,
+      client_secret: process.env.GOOGLE_CLIENT_SECRET,
+      refresh_token: process.env.GOOGLE_REFRESH_TOKEN,
+      grant_type:    "refresh_token",
     }),
   });
   const data = await res.json();
@@ -65,16 +48,15 @@ export const handler = async (event) => {
 
     const token = await getToken();
 
+    // Find or create root "Mortgage Client Documents" folder
     let rootId = process.env.GOOGLE_ROOT_FOLDER_ID || null;
-
     if (!rootId) {
       const search = await driveList(
         `name='Mortgage Client Documents' and mimeType='application/vnd.google-apps.folder' and trashed=false`,
         token
       );
-      if (search.files?.length > 0) {
-        rootId = search.files[0].id;
-      } else {
+      rootId = search.files?.[0]?.id;
+      if (!rootId) {
         const created = await drivePost("files", {
           name:     "Mortgage Client Documents",
           mimeType: "application/vnd.google-apps.folder",
@@ -83,6 +65,7 @@ export const handler = async (event) => {
       }
     }
 
+    // Create client subfolder
     const sub = await drivePost("files", {
       name:     folderName,
       mimeType: "application/vnd.google-apps.folder",
@@ -90,6 +73,7 @@ export const handler = async (event) => {
     }, token);
 
     if (!sub.id) throw new Error(`Folder creation failed: ${JSON.stringify(sub)}`);
+    console.log(`[create-folder] Created: ${sub.name} (${sub.id})`);
 
     return {
       statusCode: 200,
@@ -97,7 +81,7 @@ export const handler = async (event) => {
       body:       JSON.stringify({ folderId: sub.id, folderName: sub.name }),
     };
   } catch (err) {
-    console.error("[create-folder]", err);
+    console.error("[create-folder] ERROR:", err.message);
     return { statusCode:500, headers:CORS, body:JSON.stringify({ error:err.message }) };
   }
 };
